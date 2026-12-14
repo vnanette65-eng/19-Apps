@@ -40,6 +40,9 @@ class MainActivity : Activity() {
     private var nativeProgressLabel: TextView? = null
     private var activeDownloadId: Long = -1L
     private var downloadProgressThread: Thread? = null
+    @Volatile private var progressStatus = "idle"
+    @Volatile private var progressReceived = 0L
+    @Volatile private var progressTotal = 0L
 
     private val downloadReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -204,6 +207,7 @@ class MainActivity : Activity() {
         webView.settings.setSupportMultipleWindows(false)
         webView.settings.allowFileAccess = false
         webView.settings.allowContentAccess = true
+        webView.addJavascriptInterface(StoreBridge(), "NationestoreAndroid")
         webView.webViewClient = object : WebViewClient() {
             override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
                 pageHasError = false
@@ -394,9 +398,42 @@ class MainActivity : Activity() {
     }
 
     private fun reportDownloadProgress(status: String, received: Long, total: Long) {
+        progressStatus = status
+        progressReceived = received
+        progressTotal = total
         val percent = if (total > 0) ((received * 100) / total).toInt().coerceIn(0, 100) else 0
         val script = "window.NationestoreDownload&&window.NationestoreDownload.onProgress&&window.NationestoreDownload.onProgress({status:'$status',received:$received,total:$total,percent:$percent});"
         runOnUiThread { if (::webView.isInitialized) webView.evaluateJavascript(script, null) }
+    }
+
+    /** Methods the Nationestore page inside the WebView calls. */
+    inner class StoreBridge {
+        @android.webkit.JavascriptInterface
+        fun downloadApk(url: String, fileName: String): Boolean {
+            if (!url.startsWith("https://")) {
+                runOnUiThread {
+                    Toast.makeText(this@MainActivity, "For safety, app downloads must use a secure HTTPS link.", Toast.LENGTH_LONG).show()
+                }
+                return false
+            }
+            val lower = fileName.lowercase()
+            val extension = when {
+                lower.endsWith(".xapk") -> "xapk"
+                lower.endsWith(".apks") -> "apks"
+                lower.endsWith(".apkm") -> "apkm"
+                lower.endsWith(".aab") -> "aab"
+                else -> "apk"
+            }
+            runOnUiThread { enqueueApkDownload(url, null, extension) }
+            return true
+        }
+
+        @android.webkit.JavascriptInterface
+        fun getDownloadProgress(): String {
+            val percent = if (progressTotal > 0) ((progressReceived * 100) / progressTotal).toInt().coerceIn(0, 100) else 0
+            return "{\"status\":\"" + progressStatus + "\",\"received\":" + progressReceived +
+                ",\"total\":" + progressTotal + ",\"percent\":" + percent + "}"
+        }
     }
 
     private fun openAndroidInstaller(uri: Uri) {

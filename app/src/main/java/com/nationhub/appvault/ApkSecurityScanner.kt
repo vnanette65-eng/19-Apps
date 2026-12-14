@@ -45,7 +45,12 @@ object ApkSecurityScanner {
                     @Suppress("DEPRECATION")
                     context.packageManager.getPackageArchiveInfo(temp.absolutePath, PackageManager.GET_PERMISSIONS)
                 }
-                val versionCode = if (Build.VERSION.SDK_INT >= 28) info?.longVersionCode ?: 0L else @Suppress("DEPRECATION") (info?.versionCode?.toLong() ?: 0L)
+                val versionCode = if (Build.VERSION.SDK_INT >= 28) {
+                    info?.longVersionCode ?: 0L
+                } else {
+                    @Suppress("DEPRECATION")
+                    (info?.versionCode?.toLong() ?: 0L)
+                }
                 val warnings = mutableListOf<String>()
                 if (info == null) warnings += "APK metadata could not be read"
                 val permissions = info?.requestedPermissions?.toList().orEmpty()

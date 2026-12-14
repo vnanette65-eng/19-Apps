@@ -72,11 +72,8 @@ class MainActivity : Activity() {
                                 .setMessage("Nationestore could not verify this APK's basic package information. It will not be opened.\n\n${report.summary}")
                                 .setPositiveButton("OK", null).show()
                         } else {
-                            val details = "Package: ${report.packageName ?: "Unknown"}\nVersion: ${report.versionName ?: "Unknown"}\nSHA-256: ${report.sha256}\n\n" +
-                                (if (report.warnings.isEmpty()) "No basic static-check warnings were found." else "Warnings:\n• " + report.warnings.joinToString("\n• ")) +
-                                "\n\nThis is a basic static check, not a full antivirus scan. Android will perform its own checks."
-                            AlertDialog.Builder(this@MainActivity).setTitle("Nationestore Security Shield").setMessage(details)
-                                .setNegativeButton("Cancel", null).setPositiveButton("Continue to Android installer") { _, _ -> openAndroidInstaller(uri) }.show()
+                            Toast.makeText(this@MainActivity, "Download complete. Opening the Android installer.", Toast.LENGTH_SHORT).show()
+                            openAndroidInstaller(uri)
                         }
                     }
                 }
@@ -182,7 +179,7 @@ class MainActivity : Activity() {
             visibility = View.GONE
         }
         val progressLabel = TextView(this).apply {
-            text = "Downloading · 0%"
+            text = "Downloading · 0% · 0.0 MB"
             textSize = 13f
             setTextColor(Color.WHITE)
         }
@@ -338,7 +335,7 @@ class MainActivity : Activity() {
         runOnUiThread {
             nativeProgressPanel?.visibility = View.VISIBLE
             nativeProgressBar?.progress = 0
-            nativeProgressLabel?.text = "Downloading \u00b7 0%"
+            nativeProgressLabel?.text = "Downloading \u00b7 0% \u00b7 0.0 MB"
         }
         reportDownloadProgress("downloading", 0, 0)
         downloadProgressThread?.interrupt()
@@ -359,7 +356,7 @@ class MainActivity : Activity() {
                                     reportDownloadProgress("completed", received, total)
                                     runOnUiThread {
                                         nativeProgressBar?.progress = 100
-                                        nativeProgressLabel?.text = "Download complete \u00b7 100%"
+                                        nativeProgressLabel?.text = "Download complete \u00b7 100% \u00b7 ${mbLabel(received)}"
                                     }
                                     Thread.sleep(1500)
                                     runOnUiThread { nativeProgressPanel?.visibility = View.GONE }
@@ -374,7 +371,7 @@ class MainActivity : Activity() {
                                 else -> {
                                     runOnUiThread {
                                         nativeProgressBar?.progress = percent
-                                        nativeProgressLabel?.text = "Downloading \u00b7 $percent%"
+                                        nativeProgressLabel?.text = "Downloading \u00b7 $percent% \u00b7 ${mbLabel(received)} of ${mbLabel(total)}"
                                     }
                                     reportDownloadProgress("downloading", received, total)
                                 }
@@ -389,6 +386,11 @@ class MainActivity : Activity() {
             } catch (_: Exception) {
             }
         }.also { it.isDaemon = true; it.start() }
+    }
+
+    private fun mbLabel(bytes: Long): String {
+        if (bytes <= 0) return "unknown size"
+        return String.format(java.util.Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
     }
 
     private fun reportDownloadProgress(status: String, received: Long, total: Long) {

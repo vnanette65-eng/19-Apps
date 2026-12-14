@@ -469,7 +469,7 @@ class MainActivity : Activity() {
                 val sha256 = data.optString("sha256")
                 val packageName = data.optString("packageName")
                 val versionCode = data.optLong("versionCode", 0L)
-                val hashIsValid = sha256.isBlank() || sha256.matches(Regex("(?i)^[a-f0-9]{64}$"))
+                val hashIsValid = sha256.matches(Regex("(?i)^[a-f0-9]{64}$"))
                 if (parsed.scheme != "https" || parsed.host != allowedHost ||
                     !parsed.path.orEmpty().startsWith("/api/public-routes/apk/") ||
                     !hashIsValid || packageName.isBlank()

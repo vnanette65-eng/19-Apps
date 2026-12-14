@@ -387,7 +387,7 @@ class MainActivity : Activity() {
                             when (status) {
                                 DownloadManager.STATUS_SUCCESSFUL -> {
                                     finished = true
-                                    reportDownloadProgress("completed", received, total)
+                                    reportDownloadProgress("checking", received, total)
                                     runOnUiThread {
                                         nativeProgressBar?.progress = 100
                                         nativeProgressLabel?.text = "Download complete \u00b7 100% \u00b7 ${mbLabel(received)}"

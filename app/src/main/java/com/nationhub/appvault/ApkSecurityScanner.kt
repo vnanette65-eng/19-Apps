@@ -11,6 +11,7 @@ data class ApkScanReport(
     val sha256: String,
     val packageName: String?,
     val versionName: String?,
+    val versionCode: Long,
     val permissions: List<String>,
     val warnings: List<String>,
     val isInstallAllowed: Boolean,
@@ -44,6 +45,12 @@ object ApkSecurityScanner {
                     @Suppress("DEPRECATION")
                     context.packageManager.getPackageArchiveInfo(temp.absolutePath, PackageManager.GET_PERMISSIONS)
                 }
+                val versionCode = if (Build.VERSION.SDK_INT >= 28) {
+                    info?.longVersionCode ?: 0L
+                } else {
+                    @Suppress("DEPRECATION")
+                    (info?.versionCode?.toLong() ?: 0L)
+                }
                 val warnings = mutableListOf<String>()
                 if (info == null) warnings += "APK metadata could not be read"
                 val permissions = info?.requestedPermissions?.toList().orEmpty()
@@ -54,9 +61,9 @@ object ApkSecurityScanner {
                 if (info?.packageName.isNullOrBlank()) warnings += "Package identity is missing"
                 val allowed = info != null && !info.packageName.isNullOrBlank()
                 val summary = if (warnings.isEmpty()) "No basic static-check warnings" else warnings.joinToString("; ")
-                callback(ApkScanReport(hash, info?.packageName, info?.versionName, permissions, warnings, allowed, summary))
+                callback(ApkScanReport(hash, info?.packageName, info?.versionName, versionCode, permissions, warnings, allowed, summary))
             } catch (error: Exception) {
-                callback(ApkScanReport("", null, null, emptyList(), listOf(error.message ?: "Scan failed"), false, "Unable to complete basic APK checks"))
+                callback(ApkScanReport("", null, null, 0L, emptyList(), listOf(error.message ?: "Scan failed"), false, "Unable to complete basic APK checks"))
             } finally {
                 temp.delete()
             }

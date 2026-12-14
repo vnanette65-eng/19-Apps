@@ -25,6 +25,7 @@ import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
+import org.json.JSONObject
 
 class MainActivity : Activity() {
     private lateinit var root: FrameLayout
@@ -33,7 +34,13 @@ class MainActivity : Activity() {
     private lateinit var errorPanel: LinearLayout
     private lateinit var pageProgress: ProgressBar
     private lateinit var downloadManager: DownloadManager
-    private val downloadExtensions = java.util.concurrent.ConcurrentHashMap<Long, String>()
+    private data class DownloadTask(
+        val extension: String,
+        val expectedSha256: String = "",
+        val expectedPackageName: String = "",
+        val expectedVersionCode: Long = 0L
+    )
+    private val downloadTasks = java.util.concurrent.ConcurrentHashMap<Long, DownloadTask>()
     private var pageHasError = false
     private var nativeProgressPanel: LinearLayout? = null
     private var nativeProgressBar: ProgressBar? = null
@@ -47,7 +54,8 @@ class MainActivity : Activity() {
     private val downloadReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             val completedId = intent?.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1L) ?: return
-            val extension = downloadExtensions.remove(completedId) ?: return
+            val task = downloadTasks.remove(completedId) ?: return
+            val extension = task.extension
             val uri = downloadManager.getUriForDownloadedFile(completedId) ?: run {
                 Toast.makeText(this@MainActivity, "Download failed. Please try again.", Toast.LENGTH_LONG).show()
                 return
@@ -69,13 +77,26 @@ class MainActivity : Activity() {
                 }
             } else {
                 ApkSecurityScanner.scan(this@MainActivity, uri) { report ->
+                    val failures = mutableListOf<String>()
+                    if (!report.isInstallAllowed) failures += report.summary
+                    if (task.expectedSha256.isNotBlank() && !report.sha256.equals(task.expectedSha256, ignoreCase = true)) {
+                        failures += "SHA-256 fingerprint does not match Nationestore Shield."
+                    }
+                    if (task.expectedPackageName.isNotBlank() && report.packageName != task.expectedPackageName) {
+                        failures += "The APK package identity does not match the store listing."
+                    }
+                    if (task.expectedVersionCode > 0 && report.versionCode != task.expectedVersionCode) {
+                        failures += "The APK version code does not match the selected release."
+                    }
                     runOnUiThread {
-                        if (!report.isInstallAllowed) {
-                            AlertDialog.Builder(this@MainActivity).setTitle("Installation blocked")
-                                .setMessage("Nationestore could not verify this APK's basic package information. It will not be opened.\n\n${report.summary}")
+                        if (failures.isNotEmpty()) {
+                            reportDownloadProgress("failed", progressReceived, progressTotal)
+                            AlertDialog.Builder(this@MainActivity).setTitle("Nationestore Shield blocked installation")
+                                .setMessage((failures + report.summary).distinct().joinToString("\n\n"))
                                 .setPositiveButton("OK", null).show()
                         } else {
-                            Toast.makeText(this@MainActivity, "Download complete. Opening the Android installer.", Toast.LENGTH_SHORT).show()
+                            reportDownloadProgress("completed", progressReceived, progressTotal)
+                            Toast.makeText(this@MainActivity, "Shield checks passed. Opening the Android installer.", Toast.LENGTH_SHORT).show()
                             openAndroidInstaller(uri)
                         }
                     }
@@ -314,13 +335,22 @@ class MainActivity : Activity() {
         errorPanel.visibility = View.VISIBLE
     }
 
-    private fun enqueueApkDownload(url: String, contentDisposition: String?, extension: String) {
+    private fun enqueueApkDownload(
+        url: String,
+        contentDisposition: String?,
+        extension: String,
+        requestedFileName: String? = null,
+        expectedSha256: String = "",
+        expectedPackageName: String = "",
+        expectedVersionCode: Long = 0L
+    ) {
         val parsed = Uri.parse(url)
         if (parsed.scheme != "https") {
             Toast.makeText(this, "For safety, app downloads must use a secure HTTPS link.", Toast.LENGTH_LONG).show()
             return
         }
-        val fileName = "nationestore-${System.currentTimeMillis()}.$extension"
+        val safeRequestedName = requestedFileName.orEmpty().replace(Regex("[^a-zA-Z0-9._-]"), "-").take(120)
+        val fileName = if (safeRequestedName.endsWith(".$extension", ignoreCase = true)) safeRequestedName else "nationestore-${System.currentTimeMillis()}.$extension"
         val request = DownloadManager.Request(parsed)
             .setTitle("Nationestore app download")
             .setDescription("Downloading app package for security checks")
@@ -328,7 +358,7 @@ class MainActivity : Activity() {
             .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
             .setDestinationInExternalFilesDir(this, Environment.DIRECTORY_DOWNLOADS, fileName)
         val downloadId = downloadManager.enqueue(request)
-        downloadExtensions[downloadId] = extension
+        downloadTasks[downloadId] = DownloadTask(extension, expectedSha256, expectedPackageName, expectedVersionCode)
         startDownloadProgress(downloadId)
         Toast.makeText(this, "Download started. You’ll be asked to review the security check before installation.", Toast.LENGTH_LONG).show()
     }
@@ -357,7 +387,7 @@ class MainActivity : Activity() {
                             when (status) {
                                 DownloadManager.STATUS_SUCCESSFUL -> {
                                     finished = true
-                                    reportDownloadProgress("completed", received, total)
+                                    reportDownloadProgress("checking", received, total)
                                     runOnUiThread {
                                         nativeProgressBar?.progress = 100
                                         nativeProgressLabel?.text = "Download complete \u00b7 100% \u00b7 ${mbLabel(received)}"
@@ -426,6 +456,40 @@ class MainActivity : Activity() {
             }
             runOnUiThread { enqueueApkDownload(url, null, extension) }
             return true
+        }
+
+        @android.webkit.JavascriptInterface
+        fun installApk(payload: String): Boolean {
+            return try {
+                val data = JSONObject(payload)
+                val url = data.optString("url")
+                val parsed = Uri.parse(url)
+                val allowedHost = Uri.parse(BuildConfig.APPVAULT_BASE_URL).host
+                val fileName = data.optString("fileName", "nationestore.apk")
+                val sha256 = data.optString("sha256")
+                val packageName = data.optString("packageName")
+                val versionCode = data.optLong("versionCode", 0L)
+                val hashIsValid = sha256.matches(Regex("(?i)^[a-f0-9]{64}$"))
+                if (parsed.scheme != "https" || parsed.host != allowedHost ||
+                    !parsed.path.orEmpty().startsWith("/api/public-routes/apk/") ||
+                    !hashIsValid || packageName.isBlank()
+                ) {
+                    runOnUiThread {
+                        Toast.makeText(this@MainActivity, "The APK download request failed Nationestore's security checks.", Toast.LENGTH_LONG).show()
+                    }
+                    false
+                } else {
+                    runOnUiThread {
+                        enqueueApkDownload(url, null, "apk", fileName, sha256, packageName, versionCode)
+                    }
+                    true
+                }
+            } catch (_: Exception) {
+                runOnUiThread {
+                    Toast.makeText(this@MainActivity, "Invalid secure install request.", Toast.LENGTH_LONG).show()
+                }
+                false
+            }
         }
 
         @android.webkit.JavascriptInterface

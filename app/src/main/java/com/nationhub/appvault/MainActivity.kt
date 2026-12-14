@@ -35,6 +35,11 @@ class MainActivity : Activity() {
     private lateinit var downloadManager: DownloadManager
     private val downloadExtensions = java.util.concurrent.ConcurrentHashMap<Long, String>()
     private var pageHasError = false
+    private var nativeProgressPanel: LinearLayout? = null
+    private var nativeProgressBar: ProgressBar? = null
+    private var nativeProgressLabel: TextView? = null
+    private var activeDownloadId: Long = -1L
+    private var downloadProgressThread: Thread? = null
 
     private val downloadReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -169,6 +174,28 @@ class MainActivity : Activity() {
         errorPanel.addView(errorMessage)
         errorPanel.addView(retry)
         root.addView(errorPanel, FrameLayout.LayoutParams(-1, -1))
+
+        val progressPanel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.rgb(9, 17, 31))
+            setPadding(dp(20), dp(12), dp(20), dp(12))
+            visibility = View.GONE
+        }
+        val progressLabel = TextView(this).apply {
+            text = "Downloading · 0%"
+            textSize = 13f
+            setTextColor(Color.WHITE)
+        }
+        val progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            progress = 0
+        }
+        progressPanel.addView(progressLabel)
+        progressPanel.addView(progressBar)
+        nativeProgressPanel = progressPanel
+        nativeProgressLabel = progressLabel
+        nativeProgressBar = progressBar
+        root.addView(progressPanel, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
         setContentView(root)
     }
 
@@ -301,7 +328,73 @@ class MainActivity : Activity() {
             .setDestinationInExternalFilesDir(this, Environment.DIRECTORY_DOWNLOADS, fileName)
         val downloadId = downloadManager.enqueue(request)
         downloadExtensions[downloadId] = extension
+        startDownloadProgress(downloadId)
         Toast.makeText(this, "Download started. You’ll be asked to review the security check before installation.", Toast.LENGTH_LONG).show()
+    }
+
+    /** Shows the download percentage in the app and reports it to the website inside the WebView. */
+    private fun startDownloadProgress(id: Long) {
+        activeDownloadId = id
+        runOnUiThread {
+            nativeProgressPanel?.visibility = View.VISIBLE
+            nativeProgressBar?.progress = 0
+            nativeProgressLabel?.text = "Downloading \u00b7 0%"
+        }
+        reportDownloadProgress("downloading", 0, 0)
+        downloadProgressThread?.interrupt()
+        downloadProgressThread = Thread {
+            try {
+                while (activeDownloadId == id) {
+                    var finished = false
+                    val cursor = downloadManager.query(DownloadManager.Query().setFilterById(id))
+                    if (cursor != null) {
+                        if (cursor.moveToFirst()) {
+                            val status = cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS))
+                            val received = cursor.getLong(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR))
+                            val total = cursor.getLong(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES))
+                            val percent = if (total > 0) ((received * 100) / total).toInt().coerceIn(0, 100) else 0
+                            when (status) {
+                                DownloadManager.STATUS_SUCCESSFUL -> {
+                                    finished = true
+                                    reportDownloadProgress("completed", received, total)
+                                    runOnUiThread {
+                                        nativeProgressBar?.progress = 100
+                                        nativeProgressLabel?.text = "Download complete \u00b7 100%"
+                                    }
+                                    Thread.sleep(1500)
+                                    runOnUiThread { nativeProgressPanel?.visibility = View.GONE }
+                                }
+                                DownloadManager.STATUS_FAILED -> {
+                                    finished = true
+                                    reportDownloadProgress("failed", received, total)
+                                    runOnUiThread { nativeProgressLabel?.text = "Download failed" }
+                                    Thread.sleep(2000)
+                                    runOnUiThread { nativeProgressPanel?.visibility = View.GONE }
+                                }
+                                else -> {
+                                    runOnUiThread {
+                                        nativeProgressBar?.progress = percent
+                                        nativeProgressLabel?.text = "Downloading \u00b7 $percent%"
+                                    }
+                                    reportDownloadProgress("downloading", received, total)
+                                }
+                            }
+                        }
+                        cursor.close()
+                    }
+                    if (finished) break
+                    Thread.sleep(400)
+                }
+            } catch (_: InterruptedException) {
+            } catch (_: Exception) {
+            }
+        }.also { it.isDaemon = true; it.start() }
+    }
+
+    private fun reportDownloadProgress(status: String, received: Long, total: Long) {
+        val percent = if (total > 0) ((received * 100) / total).toInt().coerceIn(0, 100) else 0
+        val script = "window.NationestoreDownload&&window.NationestoreDownload.onProgress&&window.NationestoreDownload.onProgress({status:'$status',received:$received,total:$total,percent:$percent});"
+        runOnUiThread { if (::webView.isInitialized) webView.evaluateJavascript(script, null) }
     }
 
     private fun openAndroidInstaller(uri: Uri) {
@@ -328,6 +421,7 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         try { unregisterReceiver(downloadReceiver) } catch (_: IllegalArgumentException) { }
+        downloadProgressThread?.interrupt()
         if (::webView.isInitialized) {
             webView.stopLoading()
             webView.destroy()
